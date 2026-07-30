@@ -31,7 +31,7 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       needs_build: ${{ steps.check.outputs.needs_build }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - id: check
         run: python3 scripts/upstream.py ${{ inputs.force && '--force' || '' }}
         env:

@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       # The ruleset is the risky part, not the plumbing: run its tests before spending ten
       # minutes on downloads.
@@ -121,7 +121,7 @@ jobs:
           rm -f /tmp/asset
           (cd dist && sha256sum -c SHA256SUMS)
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: firda-${{ steps.resolve.outputs.version }}
           path: dist/
