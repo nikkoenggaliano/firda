@@ -111,10 +111,14 @@ def cmd_verify(args):
     patched = _read(args.patched)
     kind = args.kind if args.kind != "auto" else infer_kind(original, args.original)
     # Re-derive the hits from the diff so a manifest is not needed to check a release asset.
+    # By count, not by presence: a token can legitimately survive inside a string no rule
+    # claims (a longer path that merely ends in `frida-agent-64.so`, say) while having been
+    # renamed everywhere it mattered.
     hits = {}
     for token in rules.TOKENS:
-        if token.text in original and token.text not in patched:
-            hits[token.label] = 1
+        renamed = original.count(token.text) - patched.count(token.text)
+        if renamed > 0:
+            hits[token.label] = renamed
     problems, notes = verify(original, patched, kind, hits, args.tiers)
     for note in notes:
         print("ok: %s" % note)
