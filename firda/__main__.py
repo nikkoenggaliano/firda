@@ -6,6 +6,7 @@ import sys
 
 from . import __version__, report, rules
 from .patcher import Patcher, infer_kind, iter_cstrings, residuals, verify
+from .regions import Guard
 
 
 def _read(path):
@@ -74,13 +75,20 @@ def cmd_inspect(args):
         seen.add(site.old)
         print("  %-34r -> %r" % (site.old.decode("latin1"), site.new.decode("latin1")))
     print("\nleft alone:")
+    # The same DEX guard the patcher uses. Without it a DEX-linked string falls through to
+    # `other`, and `other` is the one bucket that is supposed to mean "no rule knows about
+    # this" -- two permanent false entries there would make the signal useless.
+    guard = Guard(data)
     counts = {}
     for _, s in iter_cstrings(data):
         if not rules.MARKER_RE.search(s):
             continue
         if s in seen:
             continue
-        why = rules.preserved(s) or rules.bucket(s)
+        if guard.covers_string(s):
+            why = "dex-linked"
+        else:
+            why = rules.preserved(s) or rules.bucket(s)
         counts.setdefault(why, []).append(s)
     for why in sorted(counts):
         group = counts[why]
