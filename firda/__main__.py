@@ -4,7 +4,7 @@ import argparse
 import json
 import sys
 
-from . import __version__, rules
+from . import __version__, report, rules
 from .patcher import Patcher, infer_kind, iter_cstrings, residuals, verify
 
 
@@ -34,34 +34,19 @@ def cmd_patch(args):
     result.manifest["residual"] = dict(sorted(buckets.items()))
     result.manifest["residual_other"] = sorted(s.decode("latin1") for s in other)
 
-    print("firda %s  profile=%s  seed=%s  kind=%s"
-          % (__version__, args.profile, args.seed or "(none)", kind))
-    print("aliases:")
-    for token in rules.TOKENS:
-        if token.tier not in args.tiers:
-            continue
-        alias = result.aliases[token.alias_key]
-        print("  %-24s -> %-24s %4d site(s)   %s"
-              % (token.label, alias.decode(), result.hits.get(token.label, 0), token.note))
-    print("%d string(s) rewritten" % len(result.sites))
-    for note in notes:
-        print("  ok: %s" % note)
-    if buckets:
-        print("residual frida markers: %s"
-              % ", ".join("%s=%d" % kv for kv in sorted(buckets.items())))
-    if other:
-        print("  unclassified (review these -- they may be new identifiers):")
-        for s in sorted(other):
-            print("    %r" % s.decode("latin1"))
+    for line in report.render(result, problems, notes, buckets, other, args.tiers,
+                              strict=args.strict):
+        print(line)
 
+    # The log above already spells out what went wrong; stderr gets one line so a caller
+    # that threw stdout away still knows why the exit code is non-zero.
     if problems:
-        print("\nFAILED:", file=sys.stderr)
-        for problem in problems:
-            print("  %s" % problem, file=sys.stderr)
+        print("refusing to write %s: %d problem(s), listed in the log above"
+              % (args.output, len(problems)), file=sys.stderr)
         return 1
     if args.strict and other:
-        print("\nFAILED: --strict and %d unclassified marker(s)" % len(other),
-              file=sys.stderr)
+        print("refusing to write %s: --strict, and %d unclassified marker(s) remain"
+              % (args.output, len(other)), file=sys.stderr)
         return 1
 
     with open(args.output, "wb") as fh:
@@ -70,7 +55,7 @@ def cmd_patch(args):
         with open(args.manifest, "w") as fh:
             json.dump(result.manifest, fh, indent=2, sort_keys=True)
             fh.write("\n")
-    print("wrote %s" % args.output)
+    print("\nwrote %s" % args.output)
     return 0
 
 

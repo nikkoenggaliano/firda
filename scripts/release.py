@@ -25,7 +25,7 @@ import urllib.request
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from firda import __version__ as FIRDA_VERSION  # noqa: E402
-from firda import rules  # noqa: E402
+from firda import report, rules  # noqa: E402
 from firda.patcher import Patcher, residuals, verify  # noqa: E402
 
 API = "https://api.github.com/repos/frida/frida/releases"
@@ -113,7 +113,7 @@ def build(args):
 
     os.makedirs(args.out, exist_ok=True)
     patcher = Patcher(profile=args.profile, seed=seed, tiers=args.tiers)
-    report = {
+    manifest = {
         "firda": FIRDA_VERSION,
         "frida": version,
         "profile": args.profile,
@@ -123,6 +123,10 @@ def build(args):
         "assets": [],
     }
     checksums = []
+
+    log("\naliases for this release")
+    for line in report.alias_table(patcher.aliases, args.tiers):
+        log(line)
 
     for asset in selected:
         name = asset["name"]
@@ -138,18 +142,11 @@ def build(args):
         kind = result.manifest["kind"]
         problems, notes = verify(original, result.data, kind, result.hits, args.tiers)
         buckets, other = residuals(result.data)
-        for note in notes:
-            log("  ok: %s" % note)
-        for label, count in sorted(result.hits.items()):
-            log("  %-24s %d site(s)" % (label, count))
-        log("  kind=%s, %d string(s) rewritten" % (kind, len(result.sites)))
-        if other:
-            log("  unclassified marker(s): %s"
-                % ", ".join(sorted(s.decode("latin1") for s in other)))
+        for line in report.asset_log(result, problems, notes, buckets, other, args.tiers):
+            log(line)
         if problems:
-            for problem in problems:
-                log("  FAIL: %s" % problem)
-            raise SystemExit("refusing to publish %s" % name)
+            raise SystemExit("refusing to publish %s: %d problem(s), listed above"
+                             % (name, len(problems)))
 
         path = os.path.join(args.out, name)
         packed = compress(result.data, path)
@@ -163,11 +160,11 @@ def build(args):
         entry["sha256_xz"] = digest
         entry["residual"] = dict(sorted(buckets.items()))
         entry["residual_other"] = sorted(s.decode("latin1") for s in other)
-        report["assets"].append(entry)
+        manifest["assets"].append(entry)
 
     manifest_path = os.path.join(args.out, "firda-manifest.json")
     with open(manifest_path, "w") as fh:
-        json.dump(report, fh, indent=2, sort_keys=True)
+        json.dump(manifest, fh, indent=2, sort_keys=True)
         fh.write("\n")
 
     sums_path = os.path.join(args.out, "SHA256SUMS")
@@ -177,26 +174,70 @@ def build(args):
 
     if args.notes:
         with open(args.notes, "w") as fh:
-            fh.write(notes_for(report, patcher))
-    log("\n%d asset(s) in %s" % (len(checksums), args.out))
+            fh.write(notes_for(manifest, patcher))
+    for line in summarise(manifest, args.out):
+        log(line)
     return version
 
 
-def notes_for(report, patcher):
+def summarise(manifest, out_dir):
+    """The release-wide summary.
+
+    Twelve per-asset blocks scroll past in a CI log and nobody scrolls back up, so the run
+    ends with the one table worth reading: what came out, and the two numbers that say
+    whether it is any good -- how much was renamed, and how much is still unaccounted for.
+
+    Reaching this point at all means every asset passed verify(); build() exits on the first
+    one that does not.
+    """
+    assets = manifest["assets"]
     lines = [
-        "Patched build of frida **%s**." % report["frida"],
+        "",
+        "== summary",
+        "  frida %s -> firda %s   profile=%s  seed=%s  tiers=%s"
+        % (manifest["frida"], manifest["firda"], manifest["profile"], manifest["seed"],
+           ",".join(manifest["tiers"])),
+        "",
+        "  %-46s %-7s %9s %9s %13s"
+        % ("asset", "kind", "rewritten", "residual", "unclassified"),
+    ]
+    rewritten = unclassified = 0
+    for entry in assets:
+        others = len(entry["residual_other"])
+        rewritten += entry["sites"]
+        unclassified += others
+        lines.append("  %-46s %-7s %9d %9d %13d"
+                     % (entry["asset"], entry["kind"], entry["sites"],
+                        sum(entry["residual"].values()), others))
+    lines += [
+        "",
+        "  %d asset(s), %d string(s) rewritten, %d unclassified marker(s)"
+        % (len(assets), rewritten, unclassified),
+        "  all %d passed verify(): size unchanged, embedded DEX untouched, protected "
+        "strings intact" % len(assets),
+        "  in %s, with SHA256SUMS, firda-manifest.json and NOTES.md" % out_dir,
+    ]
+    if unclassified:
+        lines.append("  the unclassified markers are identifiers no rule recognises -- check "
+                     "them before publishing")
+    return lines
+
+
+def notes_for(manifest, patcher):
+    lines = [
+        "Patched build of frida **%s**." % manifest["frida"],
         "",
         "Upstream release assets with frida's own identifier strings renamed in place --"
         " same bytes everywhere else, so these are drop-in replacements for the assets on"
         " [frida's release page](https://github.com/frida/frida/releases/tag/%s)."
-        % report["frida"],
+        % manifest["frida"],
         "",
         "| | |",
         "|---|---|",
-        "| firda | `%s` |" % report["firda"],
-        "| profile | `%s` |" % report["profile"],
-        "| seed | `%s` |" % report["seed"],
-        "| tiers | `%s` |" % ",".join(report["tiers"]),
+        "| firda | `%s` |" % manifest["firda"],
+        "| profile | `%s` |" % manifest["profile"],
+        "| seed | `%s` |" % manifest["seed"],
+        "| tiers | `%s` |" % ",".join(manifest["tiers"]),
         "",
         "### Renamed identifiers",
         "",
@@ -204,10 +245,10 @@ def notes_for(report, patcher):
         "|---|---|---|",
     ]
     for token in rules.TOKENS:
-        if token.tier not in report["tiers"]:
+        if token.tier not in manifest["tiers"]:
             continue
         alias = patcher.aliases[token.alias_key].decode()
-        hit = any(entry["hits"].get(token.label) for entry in report["assets"])
+        hit = any(entry["hits"].get(token.label) for entry in manifest["assets"])
         if not hit:
             continue
         lines.append("| `%s` | `%s` | %s |" % (token.label, alias, token.note))
@@ -230,7 +271,7 @@ def notes_for(report, patcher):
         "### Assets",
         "",
     ]
-    for entry in report["assets"]:
+    for entry in manifest["assets"]:
         lines.append("* `%s` -- %d string(s) rewritten" % (entry["asset"], entry["sites"]))
     lines += [
         "",

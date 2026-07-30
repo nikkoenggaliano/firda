@@ -271,3 +271,24 @@ def bucket(s):
         if rx.search(s):
             return name
     return "other"
+
+
+# What each bucket is, for the patch log. A marker surviving the patch is only acceptable if
+# there is a reason it survived, so the log states the reason next to the count rather than
+# leaving a bare number for someone to look up here.
+RESIDUAL_NOTES = {
+    "jni-class": "Java class names the embedded DEX pins down",
+    "dbus": "the wire protocol the host-side frida package speaks",
+    "symbol": "exported symbol names, hashed in .gnu.hash",
+    "type-name": "GObject type names, registered and looked up by string",
+    "selinux-type": "SELinux types (renamed by the extra tier)",
+    "inline-source": "BPF C source, compiled by TCC at run time",
+    "source-path": "__FILE__ paths in assertions (renamed by the extra tier)",
+    "internal-name": "GLib quarks and internal data keys, invisible from outside the process",
+    "js-runtime": "GResource keys for the JS runtime -- renaming them kills the target",
+    "product-name": "product and version strings",
+    "build-artifact": "leftover build flags and section names",
+    "message": "human-readable text that happens to mention frida",
+    "dex-linked": "strings inside the embedded DEX, which cannot be edited",
+    "other": "not recognised by the ruleset -- each of these needs a rule or a reason",
+}
