@@ -121,7 +121,7 @@ jobs:
           rm -f /tmp/asset
           (cd dist && sha256sum -c SHA256SUMS)
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: firda-${{ steps.resolve.outputs.version }}
           path: dist/
