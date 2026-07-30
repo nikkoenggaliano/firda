@@ -1,0 +1,55 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.9', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t . -v
+
+      # Exercises the CLI end to end on the synthetic binary, including the checks that fail
+      # a release: --strict rejects any frida marker the ruleset cannot account for.
+      - name: CLI round trip
+        run: |
+          set -euo pipefail
+          python -c "
+          from tests import fixture
+          data, _ = fixture.build()
+          open('/tmp/fake-frida-server', 'wb').write(data)
+          "
+          python -m firda inspect /tmp/fake-frida-server
+          python -m firda patch /tmp/fake-frida-server /tmp/patched \
+            --seed ci --manifest /tmp/manifest.json
+          python -m firda verify /tmp/fake-frida-server /tmp/patched
+          test "$(stat -c%s /tmp/fake-frida-server)" = "$(stat -c%s /tmp/patched)"
+          python -c "
+          import json
+          m = json.load(open('/tmp/manifest.json'))
+          assert m['kind'] == 'server', m['kind']
+          assert m['sites'] > 20, m['sites']
+          assert m['residual_other'] == ['/opt/tools/frida-agent-64.so'], m['residual_other']
+          print('manifest ok:', m['sites'], 'sites,', len(m['aliases']), 'aliases')
+          "
+
+      - name: The upstream watcher can talk to the API
+        run: python scripts/upstream.py --repo ${{ github.repository }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

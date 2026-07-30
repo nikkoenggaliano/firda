@@ -1,0 +1,48 @@
+name: upstream
+
+# Watches frida's releases and builds anything not published here yet.
+#
+# Scheduled runs only ever fire on the default branch, and GitHub drops the schedule
+# entirely after 60 days without repository activity -- if releases go quiet, check that
+# before suspecting this workflow.
+
+on:
+  schedule:
+    # Off the hour: scheduled jobs at :00 queue behind everyone else's.
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'rebuild even if the version is already published'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      needs_build: ${{ steps.check.outputs.needs_build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: python3 scripts/upstream.py ${{ inputs.force && '--force' || '' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build:
+    needs: check
+    if: needs.check.outputs.needs_build == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+      publish: true

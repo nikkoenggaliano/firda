@@ -1,0 +1,147 @@
+name: build
+
+# Patches a frida release and publishes it here. Callable from the upstream watcher and by
+# hand. Everything runs in one job on purpose: a matrix would need artifacts passed between
+# jobs, and there is nothing here slow enough to be worth that.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'frida version to patch, or "latest"'
+        default: latest
+      profile:
+        description: 'random = names seeded from the version, stable = the fixed set'
+        type: choice
+        options: [random, stable]
+        default: random
+      seed:
+        description: 'override the alias seed (default: the frida version)'
+        default: ''
+      tiers:
+        description: 'core, or core,extra to also rename SELinux types and debug strings'
+        type: choice
+        options: [core, 'core,extra']
+        default: core
+      kinds:
+        description: 'which binaries to patch'
+        default: server,gadget,inject
+      platforms:
+        default: android-arm64,android-arm,android-x86_64,android-x86
+      publish:
+        description: 'publish a release (off = build and keep the artifacts only)'
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        default: latest
+      profile:
+        type: string
+        default: random
+      seed:
+        type: string
+        default: ''
+      tiers:
+        type: string
+        default: core
+      kinds:
+        type: string
+        default: server,gadget,inject
+      platforms:
+        type: string
+        default: android-arm64,android-arm,android-x86_64,android-x86
+      publish:
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+# Two builds of the same version would race to publish the same tag.
+concurrency:
+  group: build-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # The ruleset is the risky part, not the plumbing: run its tests before spending ten
+      # minutes on downloads.
+      - name: Test the patcher
+        run: python3 -m unittest discover -s tests -t . -v
+
+      - name: Resolve the frida version
+        id: resolve
+        run: |
+          version=$(python3 scripts/release.py --version '${{ inputs.version }}' --print-version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "frida $version"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Patch the release assets
+        run: |
+          python3 scripts/release.py \
+            --version '${{ steps.resolve.outputs.version }}' \
+            --profile '${{ inputs.profile }}' \
+            --seed '${{ inputs.seed }}' \
+            --tiers '${{ inputs.tiers }}' \
+            --kinds '${{ inputs.kinds }}' \
+            --platforms '${{ inputs.platforms }}' \
+            --out dist
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Independent of the build's own checks: unpack what is about to be published and
+      # confirm the identifiers really are gone from the compressed artifact.
+      - name: Check the packed assets
+        run: |
+          set -euo pipefail
+          for xz in dist/*.xz; do
+            name=$(basename "$xz")
+            xz -dc "$xz" > /tmp/asset
+            echo "-- $name"
+            if grep -aqE 'frida-agent-(64|32|arm64|arm|x86|x86_64|<arch>)\.so' /tmp/asset; then
+              echo "   an agent filename survived"; exit 1
+            fi
+            if grep -aq 'gum-js-loop' /tmp/asset; then
+              echo "   gum-js-loop survived"; exit 1
+            fi
+            grep -aq 'frida:rpc' /tmp/asset || { echo "   frida:rpc is missing"; exit 1; }
+            grep -aq 're.frida.HostSession' /tmp/asset \
+              || { echo "   the D-Bus interface names are missing"; exit 1; }
+            echo "   ok"
+          done
+          rm -f /tmp/asset
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firda-${{ steps.resolve.outputs.version }}
+          path: dist/
+          if-no-files-found: error
+
+      - name: Publish
+        if: inputs.publish
+        run: |
+          set -euo pipefail
+          version='${{ steps.resolve.outputs.version }}'
+          assets=(dist/*.xz dist/SHA256SUMS dist/firda-manifest.json)
+          if gh release view "$version" >/dev/null 2>&1; then
+            echo "updating the existing release"
+            gh release edit "$version" --notes-file dist/NOTES.md
+            gh release upload "$version" "${assets[@]}" --clobber
+          else
+            gh release create "$version" "${assets[@]}" \
+              --title "firda $version" --notes-file dist/NOTES.md
+          fi
+          gh release view "$version" --json tagName,assets \
+            --jq '"published \(.tagName) with \(.assets | length) asset(s)"'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
